@@ -1,90 +1,110 @@
 extends CharacterBody3D
-# Простой "ИИ" человечек: гуляет, спит ночью, в Триан кто-то qorking
+# Человечек-капсула. Может быть целым или частью после Pord
+
+const Mind := preload("res://scripts/mind.gd")
+const RADIUS := 0.4
+const HEIGHT := 1.4
 
 var cycle: Node3D
 var world: Node3D
-var direction := Vector3.ZERO
-var think := 0.0
-var qork := 0.0
-var frozen := 0.0
-var night_owl := randf() < 0.5
-var body := Node3D.new()
+var mind: Mind
+var s := 1.0               # размер части
+var held := false
+var thrown := false
+var body: MeshInstance3D
 var label := Label3D.new()
 
 
 func _ready() -> void:
 	add_to_group("humans")
-	var skin := Color(0.95, 0.95, 0.9)
-	body.add_child(Shapes.sphere(0.3, skin, Vector3(0, 1.55, 0)))
-	body.add_child(Shapes.box(Vector3(0.12, 0.7, 0.12), Color.BLACK, Vector3(0, 0.95, 0)))
-	body.add_child(Shapes.box(Vector3(0.8, 0.09, 0.09), Color.BLACK, Vector3(0, 1.05, 0)))
-	for side in [-0.18, 0.18]:
-		body.add_child(Shapes.box(Vector3(0.1, 0.65, 0.1), Color.BLACK, Vector3(side, 0.32, 0)))
-		body.add_child(Shapes.sphere(0.05, Color.BLACK, Vector3(side * 0.6, 1.6, -0.27)))
+	if mind == null:
+		mind = Mind.new()
+	mind.parts.append(self)
+	var m := CapsuleMesh.new()
+	m.radius = RADIUS * s
+	m.height = HEIGHT * s
+	body = Shapes.mesh(m, mind.color, Vector3(0, HEIGHT * s / 2.0, 0))
 	add_child(body)
-	label.position.y = 2.2
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = RADIUS * s
+	capsule.height = HEIGHT * s
+	add_child(Shapes.collider(capsule, Vector3(0, HEIGHT * s / 2.0, 0)))
+	label.position.y = HEIGHT * s + 0.3
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.font_size = 64
 	label.pixel_size = 0.006
 	label.outline_size = 16
 	add_child(label)
-	var capsule := CapsuleShape3D.new()
-	capsule.radius = 0.3
-	capsule.height = 1.8
-	add_child(Shapes.collider(capsule, Vector3(0, 0.9, 0)))
+
+
+func _exit_tree() -> void:
+	mind.parts.erase(self)
 
 
 func state() -> String:
-	if frozen > 0.0:
+	if mind.frozen > 0.0:
 		return "frozen"
-	if qork > 0.0:
+	if mind.qork > 0.0:
 		return "qorking"
 	match cycle.phase():
 		"night":
 			return "sleep"
 		"trian":
-			return "walk" if night_owl else "sleep"
+			return "walk" if mind.night_owl else "sleep"
 	return "walk"
 
 
+func throw(v: Vector3) -> void:
+	held = false
+	thrown = true
+	velocity = v
+
+
 func _physics_process(delta: float) -> void:
-	frozen = max(frozen - delta, 0.0)
-	qork = max(qork - delta, 0.0)
-	think -= delta
-	if think <= 0.0:
-		think = randf_range(1.0, 4.0)
-		var a := randf() * TAU
-		direction = Vector3(cos(a), 0, sin(a)) if randf() < 0.75 else Vector3.ZERO
-	var s := state()
-	var move := direction * 1.8
-	body.rotation = Vector3(0, body.rotation.y, 0)
-	body.position = Vector3.ZERO
+	mind.update(delta)
+	var now := state()
+	var move := mind.direction * 1.8
+	body.rotation = Vector3.ZERO
+	body.position = Vector3(0, HEIGHT * s / 2.0, 0)
 	label.text = ""
-	match s:
+	match now:
 		"sleep":
 			move = Vector3.ZERO
 			body.rotation.x = PI / 2.0
-			body.position = Vector3(0, 0.3, -0.8)
+			body.position.y = RADIUS * s
 			label.text = "zzz"
 		"frozen":
 			move = Vector3.ZERO
 			label.text = "брр"
 		"qorking":
-			move = direction * 4.0
-			body.rotation.y += delta * 12.0
-			body.rotation.z = sin(Time.get_ticks_msec() * 0.012) * 0.6
+			move = mind.direction * 4.0
+			body.rotation.z = sin(Time.get_ticks_msec() * 0.012) * 0.7
+			body.rotation.x = cos(Time.get_ticks_msec() * 0.012) * 0.7
 			label.text = "qork!"
-		"walk":
-			if move != Vector3.ZERO:
-				body.rotation.y = atan2(-move.x, -move.z)
+	if mind.parts[0] != self:   # одна подпись на один ум
+		label.text = ""
+	if held:               # скорость задаёт рука игрока
+		move_and_slide()
+		return
+	# части одного ума держатся рядом друг с другом
+	if mind.parts.size() > 1 and (now == "walk" or now == "qorking"):
+		var to_center := mind.center() - position
+		to_center.y = 0.0
+		if to_center.length() > 2.0:
+			move += to_center.normalized() * 1.5
 	# не заходит глубоко в озёра
-	var ahead := position + move.normalized() * 1.5
-	if move != Vector3.ZERO and world.height_at(ahead.x, ahead.z) < -0.8 and world.height_at(ahead.x, ahead.z) < position.y:
-		direction = -direction
-		move = -move
-	velocity.x = move.x
-	velocity.z = move.z
+	if move != Vector3.ZERO:
+		var ahead := position + move.normalized() * 1.5
+		var h: float = world.height_at(ahead.x, ahead.z)
+		if h < -0.8 and h < position.y:
+			mind.direction = -mind.direction
+			move = -move
+	if not thrown:
+		velocity.x = move.x
+		velocity.z = move.z
 	velocity.y -= 18.0 * delta
 	move_and_slide()
+	if thrown and is_on_floor():
+		thrown = false
 	if position.y < -20.0:
 		queue_free()

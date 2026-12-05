@@ -2,17 +2,21 @@ extends CanvasLayer
 # HUD и меню спавна/инструментов на Q
 
 signal picked(item: String)
+signal slot_clicked(item: String)
 signal time_picked(phase: String)
 signal speed_picked(speed: float)
 signal clear_pressed
 
 const SPAWN := [["cube", "Кубик"], ["ball", "Шар"], ["human", "Человечек"], ["tree", "Дерево"]]
-const TOOLS := [["heat", "Жар"], ["cold", "Холод"], ["pord", "Pord"], ["delete", "Удалить"]]
-const HELP := "WASD - ходить   Пробел x2 - полёт (Shift - вниз)   Ctrl - бег\nQ - меню   ЛКМ - применить   ПКМ - удалить   Esc - отпустить мышь"
+const TOOLS := [["hand", "Рука"], ["heat", "Жар"], ["cold", "Холод"], ["pord", "Pord"], ["delete", "Удалить"]]
+const HOTBAR := [["hand", "Рука"], ["cube", "Кубик"], ["ball", "Шар"], ["human", "Человечек"],
+		["tree", "Дерево"], ["heat", "Жар"], ["cold", "Холод"], ["pord", "Pord"], ["delete", "Удалить"]]
+const HELP := "WASD - ходить   Пробел x2 - полёт (Shift - вниз)   Ctrl - бег\n1-9 / колесо - выбор   Q - меню   ЛКМ - применить   ПКМ - удалить / бросить из руки"
 
 var panel := PanelContainer.new()
 var info := Label.new()
 var names := {}
+var slots := {}
 
 
 func _ready() -> void:
@@ -46,6 +50,23 @@ func _ready() -> void:
 	_section(list, "Мир", [["clear", "Убрать всё созданное"]], func(_id): clear_pressed.emit())
 	for pair in SPAWN + TOOLS:
 		names[pair[0]] = pair[1]
+	_make_hotbar()
+
+
+func _make_hotbar() -> void:
+	var bar := HBoxContainer.new()
+	bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE, Control.PRESET_MODE_MINSIZE, 12)
+	bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	add_child(bar)
+	for i in HOTBAR.size():
+		var button := Button.new()
+		button.text = "%d\n%s" % [i + 1, HOTBAR[i][1]]
+		button.custom_minimum_size = Vector2(112, 60)
+		button.focus_mode = Control.FOCUS_NONE
+		button.pressed.connect(func(): slot_clicked.emit(HOTBAR[i][0]))
+		bar.add_child(button)
+		slots[HOTBAR[i][0]] = button
 
 
 func _section(parent: Control, title: String, items: Array, action: Callable) -> void:
@@ -64,4 +85,6 @@ func _section(parent: Control, title: String, items: Array, action: Callable) ->
 
 
 func show_info(clock: String, item: String, flying: bool) -> void:
+	for id in slots:
+		slots[id].modulate = Color(0.5, 1.0, 0.5) if id == item else Color.WHITE
 	info.text = "%s%s\nВ руке: %s\n%s" % [clock, "   [полёт]" if flying else "", names[item], HELP]

@@ -6,16 +6,20 @@ const Player := preload("res://scripts/player.gd")
 const Prop := preload("res://scripts/prop.gd")
 const Human := preload("res://scripts/human.gd")
 const Menu := preload("res://scripts/menu.gd")
+const Grabber := preload("res://scripts/grabber.gd")
 
 const MAX_PROPS := 400
 const MIN_SIZE := 0.2
+const MAX_HUMANS := 120
+const MIN_HUMAN := 0.25
 const REACH := 80.0
 
 var world := World.new()
 var cycle := DayCycle.new()
 var player := Player.new()
 var menu := Menu.new()
-var item := "cube"
+var grabber := Grabber.new()
+var item := "hand"
 
 
 func _ready() -> void:
@@ -24,8 +28,11 @@ func _ready() -> void:
 	player.world = world
 	player.position = Vector3(0, 1, 6)
 	add_child(player)
+	grabber.camera = player.camera
+	add_child(grabber)
 	add_child(menu)
 	menu.picked.connect(_on_picked)
+	menu.slot_clicked.connect(func(id): item = id)
 	menu.time_picked.connect(cycle.set_phase)
 	menu.speed_picked.connect(func(v): cycle.speed = v)
 	menu.clear_pressed.connect(clear_spawned)
@@ -39,6 +46,7 @@ func _process(_delta: float) -> void:
 
 
 func _set_menu(open: bool) -> void:
+	grabber.release()
 	menu.panel.visible = open
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 
@@ -57,20 +65,46 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_Q:
 				_set_menu(not menu.panel.visible)
 			KEY_ESCAPE:
+				grabber.release()
 				menu.panel.visible = false
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 			KEY_SPACE:
 				if captured:
 					player.jump_pressed()
-	elif event is InputEventMouseButton and event.pressed:
-		if menu.panel.visible:
-			return
-		if not captured:
-			_set_menu(false)
-		elif event.button_index == MOUSE_BUTTON_LEFT:
+			_:
+				var slot: int = event.physical_keycode - KEY_1
+				if slot >= 0 and slot < Menu.HOTBAR.size():
+					grabber.release()
+					item = Menu.HOTBAR[slot][0]
+	elif event is InputEventMouseButton:
+		_mouse(event, captured)
+
+
+func _mouse(event: InputEventMouseButton, captured: bool) -> void:
+	if not event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			grabber.release()
+		return
+	if menu.panel.visible:
+		return
+	if not captured:
+		_set_menu(false)
+		return
+	match event.button_index:
+		MOUSE_BUTTON_LEFT:
 			use(item)
-		elif event.button_index == MOUSE_BUTTON_RIGHT:
-			use("delete")
+		MOUSE_BUTTON_RIGHT:
+			if grabber.holding():
+				grabber.release(true)
+			else:
+				use("delete")
+		MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+			var step := 1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1
+			if grabber.holding():
+				grabber.scroll(step)
+			else:
+				var ids: Array = Menu.HOTBAR.map(func(pair): return pair[0])
+				item = ids[posmod(ids.find(item) - step, ids.size())]
 
 
 func _raycast() -> Dictionary:
@@ -86,6 +120,8 @@ func use(id: String) -> void:
 		return
 	var target: Node = hit.collider
 	match id:
+		"hand":
+			grabber.grab(target)
 		"cube", "ball", "human":
 			spawn(id, hit.position + hit.normal * 0.7)
 		"tree":
@@ -99,12 +135,12 @@ func use(id: String) -> void:
 			if target.is_in_group("props"):
 				target.heat()
 			elif target.is_in_group("humans"):
-				target.frozen = 0.0
+				target.mind.frozen = 0.0
 		"cold":
 			if target.is_in_group("props"):
 				target.cold()
 			elif target.is_in_group("humans"):
-				target.frozen = 8.0
+				target.mind.frozen = 8.0
 		"pord":
 			pord(target)
 
@@ -112,6 +148,8 @@ func use(id: String) -> void:
 func spawn(id: String, pos: Vector3) -> Node3D:
 	var node: Node3D
 	if id == "human":
+		if get_tree().get_nodes_in_group("humans").size() >= MAX_HUMANS:
+			return null
 		node = Human.new()
 		node.cycle = cycle
 		node.world = world
@@ -125,10 +163,10 @@ func spawn(id: String, pos: Vector3) -> Node3D:
 	return node
 
 
-# Pord: вещи фрактализуются, человечки начинают qorking
+# Pord: всё фрактализуется, а части человечка думают одним умом
 func pord(target: Node) -> void:
 	if target.is_in_group("humans"):
-		target.qork = 10.0
+		_split_human(target)
 	elif target.is_in_group("props"):
 		var half: Vector3 = target.size / 2.0
 		var count := get_tree().get_nodes_in_group("props").size()
@@ -143,6 +181,24 @@ func pord(target: Node) -> void:
 		var origin: Transform3D = target.global_transform.translated(Vector3(0, 2.5 * s, 0))
 		_split(origin, "cube", Vector3.ONE * 0.8 * s, Color(0.2, 0.9, 0.4))
 		_remove(target)
+
+
+func _split_human(human: Node3D) -> void:
+	human.mind.qork = 4.0
+	var half: float = human.s * 0.6
+	if half < MIN_HUMAN or get_tree().get_nodes_in_group("humans").size() + 3 > MAX_HUMANS:
+		return
+	for x in [-1, 1]:
+		for z in [-1, 1]:
+			var part := Human.new()
+			part.cycle = cycle
+			part.world = world
+			part.mind = human.mind
+			part.s = half
+			part.position = human.position + Vector3(x, 0.3, z) * half * 0.5
+			part.add_to_group("spawned")
+			add_child(part)
+	_remove(human)
 
 
 func _split(origin: Transform3D, kind: String, half: Vector3, color: Color) -> void:
